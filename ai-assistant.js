@@ -365,6 +365,9 @@ const CSS = `
 .ai-table th,.ai-table td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
 .ai-table th{background:#f4e9d0;color:var(--red-deep);white-space:nowrap}
 .ai-empty{padding:18px;color:var(--ink-soft);background:var(--bg-panel);border:1px dashed var(--border);border-radius:10px}
+.ai-zty{display:inline-block;margin:6px 0 0 10px;padding:3px 10px;border-radius:14px;background:#4a2f1d;color:#f6ead8!important;font-size:12.5px;text-decoration:none!important}
+.ai-zty:hover{background:#8C2F27}
+td .ai-zty{margin:6px 0 0 0}
 .ai-welcome-tip{margin:0 0 16px;padding:12px 16px;border-radius:10px;background:#e6f1ef;border:1px solid #b9d8d2;font-size:14px;cursor:pointer}
 .ai-welcome-tip b{color:#1f4f45}
 @media(max-width:700px){.ai-ask{flex-direction:column}.ai-go{padding:12px}.ai-bar{width:90px}.ai-row{grid-template-columns:4em minmax(0,1fr)}.ai-table{font-size:13px}.ai-table th,.ai-table td{padding:6px}}
@@ -382,11 +385,39 @@ const EXAMPLES = {
   dis: ['感冒', '胃痛', '不寐', '月经先期', '湿疹'], fml: ['补中益气汤', '血府逐瘀汤', '银翘散', '六味地黄丸'], herb: ['黄芪', '柴胡', '半夏', '当归'],
 };
 let mode = 'auto', hist = [];
+/* ---------- 坐堂医联动：有对应病例的证型显示「去接诊」 ---------- */
+const ZTY = 'https://zuotangyi.120360.xyz/';
+const ZC = { keys: new Map(), dis: new Set(), state: 0 };
+function loadCases() {
+  if (ZC.state) return; ZC.state = 1;
+  const sc = document.createElement('script'); sc.src = ZTY + 'cases.js'; sc.async = true;
+  sc.onload = () => { (root.CASES || []).forEach(c => { const ok = (c.syn || []).find(o => o[2]); if (!ok) return;
+      ZC.dis.add(c.d); ZC.keys.set(disKey(c.d) + '|' + norm(ok[0]).replace(/证$/, ''), { d: c.d, s: ok[0] }); });
+    ZC.state = 2; decorate(); };
+  sc.onerror = () => { ZC.state = 3; };
+  document.head.appendChild(sc);
+}
+function decorate() {
+  if (ZC.state !== 2) return;
+  document.querySelectorAll('#ai-view [data-zkey]:not([data-zdone])').forEach(el => {
+    el.setAttribute('data-zdone', 1); const c = ZC.keys.get(el.getAttribute('data-zkey')); if (!c) return;
+    const a = document.createElement('a'); a.className = 'ai-zty'; a.target = '_blank'; a.rel = 'noopener';
+    a.href = ZTY + '#' + encodeURIComponent('接诊/' + c.d + '/' + c.s);
+    a.textContent = el.tagName === 'TD' ? '🩺 接诊' : '🩺 去坐堂医接诊这个证型的病例';
+    (el.querySelector('.ai-src') || el).appendChild(a);
+  });
+  document.querySelectorAll('#ai-view [data-zdis]:not([data-zdone])').forEach(el => {
+    el.setAttribute('data-zdone', 1); const d = el.getAttribute('data-zdis'); if (!ZC.dis.has(d)) return;
+    const a = document.createElement('a'); a.className = 'ai-zty'; a.target = '_blank'; a.rel = 'noopener';
+    a.href = ZTY + '#' + encodeURIComponent('证型/' + d); a.textContent = '🩺 坐堂医：「' + d + '」证型总览与病例练习';
+    el.appendChild(a);
+  });
+}
 const $ = s => document.querySelector(s);
 const VIEWS = ['welcome', 'chapter-view', 'formulary-view', 'dongshi-view', 'linzheng-view', 'beiyao-view'];
 
 function showAI() {
-  build();
+  build(); loadCases();
   VIEWS.forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; });
   $('#ai-view').style.display = 'block';
   document.querySelectorAll('.chapter-item').forEach(e => e.classList.remove('active'));
@@ -411,8 +442,11 @@ function renderShell() {
 const pct = s => Math.round(Math.min(1, s) * 100);
 function fmlLink(text) {
   if (!text) return '';
-  return esc(text).replace(/[一-龥]{2,12}?(?:汤|散|丸|饮|丹|膏|煎|方|颗粒)(?:加减)?/g, m => {
-    const n = m.replace(/加减$/, ''); return KB.fml.has(norm(n)) ? `<span class="ai-link" data-ai="fml" data-k="${esc(n)}">${n}</span>${m.length > n.length ? '加减' : ''}` : m; });
+  return String(text).split(/(或|合|、|，|,|；|\s+)/).map(p => {
+    const m = p.match(/^(.*?)(（[^）]*）|\([^)]*\)|加减|加味)*$/), n = baseName(m ? m[1] : p);
+    if (n.length >= 2 && KB.fml.has(norm(n))) return `<span class="ai-link" data-ai="fml" data-k="${esc(n)}">${esc(n)}</span>` + esc(p.slice(p.indexOf(n) + n.length));
+    return esc(p);
+  }).join('');
 }
 function herbLinks(list) { return list.map(h => `<span class="ai-link" data-ai="herb" data-k="${esc(baseName(h))}">${esc(h)}</span>`).join('、'); }
 function srcLinks(srcs) { return (srcs || []).filter(s => s.k !== undefined).map((s, i) => `<span class="ai-link" data-ai="src" data-src='${esc(JSON.stringify(s))}'>${esc(s.label)}</span>`).join('　'); }
@@ -426,7 +460,7 @@ function renderDiag(q) {
   h += `<div class="ai-parse">可能涉及的病证：${dis.slice(0, 6).map(d => `<span class="ai-link" data-ai="dis" data-k="${esc(d)}">${esc(d)}</span>`).join('　')}</div>`;
   R.list.forEach((x, i) => {
     const r = x.r;
-    h += `<div class="ai-card ${i === 0 ? 'top' : ''}">
+    h += `<div class="ai-card ${i === 0 ? 'top' : ''}" data-zkey="${esc(r.key)}">
     <div class="ai-ch"><h3>${i + 1}. <span class="ai-link" data-ai="dis" data-k="${esc(r.dis)}">${esc(r.dis)}</span> · ${esc(r.syn)}<small>${esc(r.dept || '')}</small></h3>
       <span class="ai-pct">匹配度 ${pct(x.score)}%<span class="ai-bar"><i style="width:${pct(x.score)}%"></i></span></span></div>
     <dl class="ai-row">
@@ -459,10 +493,10 @@ function renderDis(d) {
    ${d.patho ? `<div class="fd-section-title">病因病机</div><div class="fd-text">${esc(d.patho)}</div>` : ''}
    <div class="fd-section-title">辨证论治（${syns.length} 个证型）</div>
    <div style="overflow-x:auto"><table class="ai-table"><thead><tr><th>证型</th><th>主症</th><th>治法</th><th>方剂</th>${syns.some(s => s.herbs) ? '<th>药物</th>' : ''}</tr></thead><tbody>
-   ${syns.map(s => `<tr><td><b>${esc(s.syn)}</b><div class="ai-src">${esc(s.labs.join('、'))}</div></td><td>${esc(s.sym)}</td><td>${esc(s.meth)}</td><td>${fmlLink(s.fml)}</td>${syns.some(z => z.herbs) ? `<td>${s.herbs ? herbLinks(splitPhr(s.herbs)) : ''}</td>` : ''}</tr>`).join('')}
+   ${syns.map(s => `<tr><td data-zkey="${esc(s.key)}"><b>${esc(s.syn)}</b><div class="ai-src">${esc(s.labs.join('、'))}</div></td><td>${esc(s.sym)}</td><td>${esc(s.meth)}</td><td>${fmlLink(s.fml)}</td>${syns.some(z => z.herbs) ? `<td>${s.herbs ? herbLinks(splitPhr(s.herbs)) : ''}</td>` : ''}</tr>`).join('')}
    </tbody></table></div>
    ${d.notes ? `<div class="fd-section-title">临证要点</div><div class="fd-text">${esc(d.notes)}</div>` : ''}
-   <div class="ai-src">出处：${srcLinks(d.srcs)}</div></div>`;
+   <div class="ai-src">出处：${srcLinks(d.srcs)}</div><div class="ai-src" data-zdis="${esc(d.name)}"></div></div>`;
 }
 
 function renderFml(f) {
@@ -530,6 +564,7 @@ function out(html, push) {
   if (push && o.innerHTML) hist.push(o.innerHTML);
   o.innerHTML = (hist.length && push ? '<span class="ai-back" data-ai="back">← 返回上一步</span>' : '') + html;
   o.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  decorate();
 }
 
 function run() {
@@ -602,7 +637,9 @@ function init() {
   v.addEventListener('click', onClick);
   v.addEventListener('keydown', e => { if (e.target.id === 'ai-q' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); } });
   build(); renderShell();
-  if (/[#&?]ai\b/.test(location.hash + location.search)) showAI();
+  const fromHash = () => { const m = (location.hash + '&' + location.search).match(/[#&?]ai(?:=([^&]*))?(?:&|$)/); if (!m) return;
+    showAI(); if (m[1]) { mode = 'auto'; renderShell(); $('#ai-q').value = decodeURIComponent(m[1]); run(); } };
+  fromHash(); addEventListener('hashchange', fromHash);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })(typeof window !== 'undefined' ? window : globalThis);
